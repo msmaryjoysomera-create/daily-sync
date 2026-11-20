@@ -356,6 +356,7 @@
   .row-group-top .col-sort{margin:0 4px 0 0}
   select.col-sort{border-color:var(--line);background:var(--card);opacity:.85;padding:2px 4px}
   select.sort-by-page{font-family:inherit;cursor:pointer}
+  #sortAzBtn[hidden]{display:none}
   body.offline .col-sort, body.offline #sortAzBtn{display:none}
   .dash-col-top .dash-col-head{flex:1;min-width:0}
   .col-grip{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:28px;margin:-4px -4px 4px 0;color:var(--muted);cursor:grab;touch-action:none;opacity:.45;border-radius:6px}
@@ -407,7 +408,10 @@
   .cal-head{display:flex;align-items:center;gap:8px}
   .cal-head svg{width:15px;height:15px;flex:none}
   .cal-since{font-size:12px;color:var(--muted);padding:0 8px 6px}
-  .cal-range{margin-left:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-family:inherit;font-size:12px;font-weight:600;color:var(--text);cursor:pointer;text-transform:none;letter-spacing:0}
+  .cal-controls{margin-left:auto;display:flex;align-items:center;gap:10px;min-width:0}
+  .cal-hide{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--muted);text-transform:none;letter-spacing:0;cursor:pointer;white-space:nowrap}
+  .cal-hide input{margin:0;accent-color:var(--accent)}
+  .cal-range{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-family:inherit;font-size:12px;font-weight:600;color:var(--text);cursor:pointer;text-transform:none;letter-spacing:0}
   .cal-dates{display:flex;align-items:center;gap:6px;padding:0 8px 8px;font-size:12px;color:var(--muted)}
   .cal-dates input{flex:1;min-width:0;max-width:170px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font-family:inherit;font-size:12px;color:var(--text)}
   .cal-row{display:flex;align-items:flex-start;gap:12px;padding:9px 8px;border-radius:9px}
@@ -423,7 +427,7 @@
   .cal-task:hover{border-color:var(--accent);color:var(--accent)}
   .cal-task.done{color:#1F6B45;border-color:#BFE3CC;background:#E3F3EA}
   .cal-empty{font-size:12.5px;color:var(--muted);padding:6px 8px 10px}
-  @media (max-width:767px){ .cal-row{flex-wrap:wrap;gap:4px 12px} .cal-when{width:100%;flex-direction:row;gap:6px} .cal-actions{width:100%;justify-content:flex-end} }
+  @media (max-width:767px){ .cal-head{flex-wrap:wrap;row-gap:8px} .cal-controls{width:100%;justify-content:space-between} .cal-row{flex-wrap:wrap;gap:4px 12px} .cal-when{width:100%;flex-direction:row;gap:6px} .cal-actions{width:100%;justify-content:flex-end} }
   .repeat-btn{display:inline-flex;align-items:center;gap:6px;background:var(--card-2);border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-family:inherit;font-size:12.5px;color:var(--text);cursor:pointer;text-align:left;max-width:100%}
   .repeat-btn:hover{border-color:var(--accent)}
   .repeat-btn svg{flex:none;width:13px;height:13px}
@@ -1232,6 +1236,10 @@ const calTime = iso => new Date(iso).toLocaleTimeString(undefined, { hour: 'nume
 const calDay = iso => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 // Which dates the calendar section covers; remembered on this device.
 const CAL_RANGES = [['sync', 'Since last sync'], ['today', 'Today'], ['prev', 'Previous workday'], ['week', 'This week'], ['lastweek', 'Last week'], ['custom', 'Custom dates']];
+// Events marked Discussed on an earlier day are hidden (unless turned off),
+// so each sync only shows what hasn't been gone over yet.
+let eventsDiscussedBefore = new Set();
+let calHideDiscussed = (() => { try { return localStorage.getItem('daily-sync-cal-hide-discussed') !== '0'; } catch { return true; } })();
 let calRange = (() => { try { return JSON.parse(localStorage.getItem('daily-sync-cal-range')) || { kind: 'sync' }; } catch { return { kind: 'sync' }; } })();
 // Drag to reorder: on in single-list views; the order is saved as tasks.position.
 // Offline view: a saved copy of everything, shown read-only when there's no
@@ -3263,6 +3271,10 @@ document.body.addEventListener('change', e => {
     if (sel.dataset.sort === 'col') sortList(sel.closest('.dash-col'), mode);
     else if (sel.dataset.sort === 'group') sortIds([[...sel.closest('.row-group').querySelectorAll('.row')].map(r => r.dataset.id)], mode);
     else sortList(pageSortScope(), mode);
+  } else if (e.target.classList.contains('cal-hide-input')) {
+    calHideDiscussed = e.target.checked;
+    try { localStorage.setItem('daily-sync-cal-hide-discussed', calHideDiscussed ? '1' : '0'); } catch {}
+    render();
   } else if (e.target.classList.contains('cal-range')) {
     const today = todayStr();
     setCalRange(e.target.value === 'custom' && !calRange.from ? { kind: 'custom', from: today, to: today } : { kind: e.target.value });
@@ -3414,6 +3426,15 @@ async function fetchReviewState() {
   renderReviewItems(checkedSet);
   discussedToday = new Set([...checkedSet].filter(i => i.startsWith('task:')).map(i => i.slice(5)));
   discussedEvents = new Set([...checkedSet].filter(i => i.startsWith('event:')).map(i => i.slice(6)));
+  if (currentView.type === 'review') render();
+  // Events discussed on earlier days (the calendar hides these).
+  let earlier;
+  try {
+    earlier = await withTimeout(sb.from('daily_review').select('day,item').like('item', 'event:%').eq('checked', true)
+      .lt('day', todayStr()).gte('day', localDateStr(new Date(Date.now() - 120 * 864e5))), 10000);
+  } catch (err) { console.error(err); return; }
+  if (earlier.error) { console.error(earlier.error); return; }
+  eventsDiscussedBefore = new Set(earlier.data.filter(r => r.item.startsWith('event:') && r.day < todayStr()).map(r => r.item.slice(6)));
   if (currentView.type === 'review') render();
 }
 
@@ -3673,9 +3694,12 @@ function calendarSinceSync() {
     to = plusDays(dateOf(calRange.to || calRange.from || todayStr()), 1);
     if (to <= from) [from, to] = [plusDays(to, -1), plusDays(from, 1)];
   }
-  const events = calendarEvents.filter(e => !isSyncEvent(e) && new Date(e.start_at) >= from && new Date(e.start_at) < to);
+  let events = calendarEvents.filter(e => !isSyncEvent(e) && new Date(e.start_at) >= from && new Date(e.start_at) < to);
+  // Today's marks stay visible (with their ✓) so they can still be undone.
+  const hidden = calHideDiscussed ? events.filter(e => eventsDiscussedBefore.has(e.id) && !discussedEvents.has(e.id)).length : 0;
+  if (hidden) events = events.filter(e => !eventsDiscussedBefore.has(e.id) || discussedEvents.has(e.id));
   const updated = calendarEvents.reduce((m, e) => (e.imported_at > m ? e.imported_at : m), '');
-  return { kind, last, from, to, events, updated };
+  return { kind, last, from, to, events, hidden, updated };
 }
 function setCalRange(next) {
   calRange = { ...calRange, ...next };
@@ -3708,10 +3732,11 @@ function calendarReviewEl(cal) {
   }).join('');
   const iso = d => localDateStr(d);
   wrap.innerHTML = `<div class="row-group-head cal-head">${M_ICON.cal}EHL's calendar<span class="count">${cal.events.length}</span>
-      <select class="cal-range" aria-label="Dates to show">${CAL_RANGES.map(([k, label]) => `<option value="${k}"${k === cal.kind ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
+      <span class="cal-controls"><label class="cal-hide"><input type="checkbox" class="cal-hide-input"${calHideDiscussed ? ' checked' : ''}> Hide discussed</label>
+      <select class="cal-range" aria-label="Dates to show">${CAL_RANGES.map(([k, label]) => `<option value="${k}"${k === cal.kind ? ' selected' : ''}>${label}</option>`).join('')}</select></span></div>
     ${cal.kind === 'custom' ? `<div class="cal-dates"><input type="date" class="cal-from" value="${iso(cal.from)}" aria-label="From"> to <input type="date" class="cal-to" value="${iso(new Date(cal.to - 1))}" aria-label="To"></div>` : ''}
-    <div class="cal-since">${escapeHtml(since + updated)}</div>
-    ${rows || `<div class="cal-empty">${cal.kind === 'sync' ? 'No calendar events since the last sync yet.' : 'No calendar events on these dates.'}</div>`}`;
+    <div class="cal-since">${escapeHtml(since + updated)}${cal.hidden ? ` · ${cal.hidden} discussed earlier, hidden` : ''}</div>
+    ${rows || `<div class="cal-empty">${cal.hidden ? 'Everything here was discussed already.' : cal.kind === 'sync' ? 'No calendar events since the last sync yet.' : 'No calendar events on these dates.'}</div>`}`;
   return wrap;
 }
 async function toggleEventDiscussed(id) {
