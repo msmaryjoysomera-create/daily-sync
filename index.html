@@ -345,8 +345,9 @@
   .dash-pick-item span:nth-child(2){flex:1}
   .dash-pick-item input{width:17px;height:17px;accent-color:var(--accent)}
   .dash-board{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;align-items:start}
-  .dash-board.stacked{display:flex;align-items:flex-start}
-  .dash-stack{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:14px}
+  .dash-board.stacked{display:flex;align-items:stretch}
+  .dash-stack{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:14px;border-radius:14px}
+  body.is-dragging .dash-board.stacked .dash-stack{outline:1px dashed var(--line);outline-offset:4px;min-height:80px}
   .dash-col{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 10px 6px}
   .dash-col-head{display:flex;justify-content:space-between;align-items:center;width:100%;background:none;border:none;font-family:inherit;font-size:13.5px;font-weight:800;color:var(--text);padding:4px 6px 8px;cursor:pointer;text-align:left}
   .dash-col-head:disabled{cursor:default}
@@ -1120,8 +1121,10 @@ async function renameTag(oldName, newName) {
   if ((currentView.type === 'list' || currentView.type === 'tag') && currentView.key === oldName) currentView.key = newName;
   // Keep the renamed list's place on the Dashboard.
   const prefs = dashPrefs();
-  if ([prefs.lists, prefs.order].some(ids => Array.isArray(ids) && ids.includes(oldName))) {
-    saveDashPrefs(Object.fromEntries(Object.entries(prefs).map(([k, v]) => [k, Array.isArray(v) ? [...new Set(v.map(id => id === oldName ? newName : id))] : v])));
+  const renamed = id => id === oldName ? newName : id;
+  if ([prefs.lists, prefs.order, ...(prefs.stacks || [])].some(ids => Array.isArray(ids) && ids.includes(oldName))) {
+    saveDashPrefs(Object.fromEntries(Object.entries(prefs).map(([k, v]) => [k, !Array.isArray(v) ? v
+      : k === 'stacks' ? v.map(st => Array.isArray(st) ? [...new Set(st.map(renamed))] : st) : [...new Set(v.map(renamed))]])));
   }
   render();
 }
@@ -1853,7 +1856,7 @@ async function saveDashPicker() {
   document.getElementById('dashPickModal').classList.remove('open');
   saveDashLists(lists);
 }
-function saveDashLists(lists) { return saveDashPrefs({ lists: [...new Set(lists)], sarahKnown: true }); }
+function saveDashLists(lists) { return saveDashPrefs({ ...dashPrefs(), lists: [...new Set(lists)], sarahKnown: true }); }
 async function saveDashPrefs(prefs) {
   if (blockedOffline()) return;
   const body = JSON.stringify(prefs);
@@ -3580,17 +3583,28 @@ const endDrag = () => {
 document.addEventListener('pointerup', endDrag);
 document.addEventListener('pointercancel', endDrag);
 
-// --- Dashboards: lists stack in columns (masonry) ---
-// List i sits under list i-N (N side by side, as many as fit), so a short
-// list doesn't leave a gap under it; the order still reads left to right.
-// Phones (one across) keep the plain single column.
+// --- Dashboards: lists stack in columns ---
+// As many columns side by side as fit; each list sits right under the one
+// above it. Where each list goes is whatever was last dragged (saved per
+// profile as prefs.stacks); lists not placed yet fill in left to right, into
+// the column with the fewest. On a narrower screen, columns that don't fit
+// fold into the ones that do. Phones (one across) keep a single column.
 function placeDashCols(wrap, cols) {
   const n = dashStacks(wrap);
   dashStackCount = n;
   wrap.classList.toggle('stacked', n > 1);
   if (n === 1) { wrap.replaceChildren(...cols); return; }
   const stacks = Array.from({ length: n }, () => Object.assign(document.createElement('div'), { className: 'dash-stack' }));
-  cols.forEach((c, i) => stacks[i % n].appendChild(c));
+  const byId = new Map(cols.map(c => [c.dataset.colId, c]));
+  const shortest = () => stacks.reduce((a, b) => b.children.length < a.children.length ? b : a);
+  const saved = Array.isArray(dashPrefs().stacks) ? dashPrefs().stacks : [];
+  saved.forEach((ids, k) => (Array.isArray(ids) ? ids : []).forEach(id => {
+    const c = byId.get(id);
+    if (c && k < n) { stacks[k].appendChild(c); byId.delete(id); }
+  }));
+  // Lists from columns that don't fit, then lists not placed yet: onto the shortest column.
+  saved.slice(n).flat().forEach(id => { const c = byId.get(id); if (c) { shortest().appendChild(c); byId.delete(id); } });
+  [...byId.values()].forEach(c => shortest().appendChild(c));
   wrap.replaceChildren(...stacks);
 }
 // The lists in reading order (across the stacks, row by row).
@@ -3618,7 +3632,7 @@ document.addEventListener('pointerdown', e => {
   const wrap = col.closest('.dash-board');
   e.preventDefault();
   grip.setPointerCapture(e.pointerId);
-  colDrag = { col, wrap, order: dashColsOf(wrap), moved: false, x: e.clientX, y: e.clientY, at: 0 };
+  colDrag = { col, wrap, moved: false, x: e.clientX, y: e.clientY };
   col.classList.add('col-dragging');
   document.body.classList.add('is-dragging');
 });
@@ -3628,31 +3642,32 @@ document.addEventListener('pointermove', e => {
   if (Math.abs(e.clientX - colDrag.x) + Math.abs(e.clientY - colDrag.y) > 5) colDrag.moved = true;
   if (e.clientY < 90) window.scrollBy(0, -14);
   else if (e.clientY > window.innerHeight - 110) window.scrollBy(0, 14);
-  if (Date.now() - colDrag.at < 150) return; // let the new layout settle under the pointer
-  const target = document.elementsFromPoint(e.clientX, e.clientY).map(el => el.closest('.dash-col')).find(c => c && c !== col && wrap.contains(c));
-  if (!target) return;
-  const r = target.getBoundingClientRect();
-  // Same stack (or one across, on phones): top/bottom half decides; next to it: left/right half.
-  const vertical = !wrap.classList.contains('stacked') || target.parentElement === col.parentElement;
-  const before = vertical ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2;
-  const order = colDrag.order.filter(c => c !== col);
-  order.splice(order.indexOf(target) + (before ? 0 : 1), 0, col);
-  if (order.every((c, i) => c === colDrag.order[i])) return;
-  colDrag.order = order;
-  colDrag.at = Date.now();
-  placeDashCols(wrap, order);
+  const under = document.elementsFromPoint(e.clientX, e.clientY);
+  const target = under.map(el => el.closest('.dash-col')).find(c => c && c !== col && wrap.contains(c));
+  if (target) {
+    // Over another list: above it or below it, by which half the pointer is in.
+    const r = target.getBoundingClientRect();
+    if (e.clientY < r.top + r.height / 2) { if (col.nextElementSibling !== target) target.before(col); }
+    else if (target.nextElementSibling !== col) target.after(col);
+    return;
+  }
+  // Over the empty part of a column (below its lists, or an empty column): to its bottom.
+  const stack = under.map(el => el.closest('.dash-stack')).find(st => st && wrap.contains(st));
+  if (stack && stack.lastElementChild !== col) stack.appendChild(col);
 });
 const endColDrag = () => {
   if (!colDrag) return;
-  const { col, moved } = colDrag;
-  const order = colDrag.order.map(c => c.dataset.colId);
+  const { col, wrap, moved } = colDrag;
+  const order = dashColsOf(wrap).map(c => c.dataset.colId);
+  const stacks = wrap.classList.contains('stacked') ? [...wrap.children].map(st => [...st.children].map(c => c.dataset.colId)) : dashPrefs().stacks;
   col.classList.remove('col-dragging');
   document.body.classList.remove('is-dragging');
   colDrag = null;
   lastDragEnd = Date.now();
   if (!moved) return;
-  if (who === 'mary') { const earlier = maryDashChoices() || []; saveDashLists([...order, ...earlier.filter(id => !order.includes(id))]); }
-  else { const earlier = dashPrefs().order || []; saveDashPrefs({ order: [...order, ...earlier.filter(id => !order.includes(id))] }); }
+  const prefs = dashPrefs();
+  if (who === 'mary') { const earlier = maryDashChoices() || []; saveDashPrefs({ ...prefs, lists: [...new Set([...order, ...earlier])], sarahKnown: true, stacks }); }
+  else { const earlier = prefs.order || []; saveDashPrefs({ ...prefs, order: [...new Set([...order, ...earlier])], stacks }); }
 };
 document.addEventListener('pointerup', endColDrag);
 document.addEventListener('pointercancel', endColDrag);
