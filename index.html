@@ -345,6 +345,8 @@
   .dash-pick-item span:nth-child(2){flex:1}
   .dash-pick-item input{width:17px;height:17px;accent-color:var(--accent)}
   .dash-board{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;align-items:start}
+  .dash-board.stacked{display:flex;align-items:flex-start}
+  .dash-stack{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:14px}
   .dash-col{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 10px 6px}
   .dash-col-head{display:flex;justify-content:space-between;align-items:center;width:100%;background:none;border:none;font-family:inherit;font-size:13.5px;font-weight:800;color:var(--text);padding:4px 6px 8px;cursor:pointer;text-align:left}
   .dash-col-head:disabled{cursor:default}
@@ -1337,6 +1339,10 @@ function repeatLabel(r, withEnd = false) {
 }
 let addRepeatDraft = null; // the add form's repeat rule, set in the Repeat window
 let repeatEditing = null;  // { target: task id or 'add', rule } while the Repeat window is open
+// Dashboard stacks (see placeDashCols): lists at least 260px wide, 14px apart.
+const DASH_MIN = 260, DASH_GAP = 14;
+let dashStackCount = 0;
+const dashStacks = wrap => Math.max(1, Math.floor((wrap.clientWidth + DASH_GAP) / (DASH_MIN + DASH_GAP)));
 const DASH_HANDOFFS = '__handoffs__', DASH_SARAH_HANDOFFS = '__sarah_handoffs__', DASH_UNTAGGED = '__untagged__', DASH_TODO = '__todo__'; // Dashboard column ids that aren't list names
 // Push out (EHL and Mary): a task set aside until a date (snooze_until). It keeps
 // its list the whole time -- it's just hidden until that day, then it's back
@@ -1826,7 +1832,7 @@ function renderMaryDashboard(visible) {
   board.innerHTML = '';
   board.appendChild(bar);
   if (!wrap.children.length) board.insertAdjacentHTML('beforeend', `<div class="empty">${search ? 'No matching tasks' : 'No lists chosen. Click "Choose lists" to add some.'}</div>`);
-  else board.appendChild(wrap);
+  else { board.appendChild(wrap); placeDashCols(wrap, [...wrap.children]); }
 }
 
 function openDashPicker() {
@@ -1891,7 +1897,7 @@ function renderSarahDashboard(visible) {
   });
   board.innerHTML = '';
   if (!wrap.children.length) board.innerHTML = `<div class="empty">${search ? 'No matching tasks' : 'No open tasks'}</div>`;
-  else board.appendChild(wrap);
+  else { board.appendChild(wrap); placeDashCols(wrap, [...wrap.children]); }
 }
 
 function renderDashboard() {
@@ -1924,7 +1930,7 @@ function renderDashboard() {
   });
   todoList.innerHTML = '';
   if (!board.children.length) todoList.innerHTML = `<div class="todo-empty">${search ? 'No matching tasks' : 'No open tasks'}</div>`;
-  else todoList.appendChild(board);
+  else { todoList.appendChild(board); placeDashCols(board, [...board.children]); }
   renderTodoDetail();
 }
 
@@ -3574,15 +3580,45 @@ const endDrag = () => {
 document.addEventListener('pointerup', endDrag);
 document.addEventListener('pointercancel', endDrag);
 
+// --- Dashboards: lists stack in columns (masonry) ---
+// List i sits under list i-N (N side by side, as many as fit), so a short
+// list doesn't leave a gap under it; the order still reads left to right.
+// Phones (one across) keep the plain single column.
+function placeDashCols(wrap, cols) {
+  const n = dashStacks(wrap);
+  dashStackCount = n;
+  wrap.classList.toggle('stacked', n > 1);
+  if (n === 1) { wrap.replaceChildren(...cols); return; }
+  const stacks = Array.from({ length: n }, () => Object.assign(document.createElement('div'), { className: 'dash-stack' }));
+  cols.forEach((c, i) => stacks[i % n].appendChild(c));
+  wrap.replaceChildren(...stacks);
+}
+// The lists in reading order (across the stacks, row by row).
+function dashColsOf(wrap) {
+  const stacks = [...wrap.children].filter(c => c.classList.contains('dash-stack'));
+  if (!stacks.length) return [...wrap.children].filter(c => c.classList.contains('dash-col'));
+  const out = [];
+  for (let i = 0; ; i++) {
+    const row = stacks.map(st => st.children[i]).filter(Boolean);
+    if (!row.length) return out;
+    out.push(...row);
+  }
+}
+window.addEventListener('resize', () => {
+  const wrap = [...document.querySelectorAll('.dash-board')].find(w => w.offsetParent); // the one on screen
+  if (wrap && !colDrag && dashStacks(wrap) !== dashStackCount) placeDashCols(wrap, dashColsOf(wrap));
+});
+
 // --- Dashboards: drag a column's grip to change the column order ---
 let colDrag = null;
 document.addEventListener('pointerdown', e => {
   const grip = e.target.closest('[data-col-drag]');
   if (!grip || e.button > 0) return;
   const col = grip.closest('.dash-col');
+  const wrap = col.closest('.dash-board');
   e.preventDefault();
   grip.setPointerCapture(e.pointerId);
-  colDrag = { col, wrap: col.parentElement, moved: false, x: e.clientX, y: e.clientY };
+  colDrag = { col, wrap, order: dashColsOf(wrap), moved: false, x: e.clientX, y: e.clientY, at: 0 };
   col.classList.add('col-dragging');
   document.body.classList.add('is-dragging');
 });
@@ -3592,24 +3628,29 @@ document.addEventListener('pointermove', e => {
   if (Math.abs(e.clientX - colDrag.x) + Math.abs(e.clientY - colDrag.y) > 5) colDrag.moved = true;
   if (e.clientY < 90) window.scrollBy(0, -14);
   else if (e.clientY > window.innerHeight - 110) window.scrollBy(0, 14);
-  const target = document.elementsFromPoint(e.clientX, e.clientY).map(el => el.closest('.dash-col')).find(c => c && c !== col && c.parentElement === wrap);
+  if (Date.now() - colDrag.at < 150) return; // let the new layout settle under the pointer
+  const target = document.elementsFromPoint(e.clientX, e.clientY).map(el => el.closest('.dash-col')).find(c => c && c !== col && wrap.contains(c));
   if (!target) return;
   const r = target.getBoundingClientRect();
-  // Side-by-side columns (computer): left/right half decides. Stacked (phone): top/bottom half.
-  const stacked = r.width > wrap.clientWidth * 0.8;
-  const before = stacked ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2;
-  if (before) { if (col.nextElementSibling !== target) wrap.insertBefore(col, target); }
-  else if (target.nextElementSibling !== col) target.after(col);
+  // Same stack (or one across, on phones): top/bottom half decides; next to it: left/right half.
+  const vertical = !wrap.classList.contains('stacked') || target.parentElement === col.parentElement;
+  const before = vertical ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2;
+  const order = colDrag.order.filter(c => c !== col);
+  order.splice(order.indexOf(target) + (before ? 0 : 1), 0, col);
+  if (order.every((c, i) => c === colDrag.order[i])) return;
+  colDrag.order = order;
+  colDrag.at = Date.now();
+  placeDashCols(wrap, order);
 });
 const endColDrag = () => {
   if (!colDrag) return;
-  const { col, wrap, moved } = colDrag;
+  const { col, moved } = colDrag;
+  const order = colDrag.order.map(c => c.dataset.colId);
   col.classList.remove('col-dragging');
   document.body.classList.remove('is-dragging');
   colDrag = null;
   lastDragEnd = Date.now();
   if (!moved) return;
-  const order = [...wrap.querySelectorAll('.dash-col')].map(c => c.dataset.colId);
   if (who === 'mary') { const earlier = maryDashChoices() || []; saveDashLists([...order, ...earlier.filter(id => !order.includes(id))]); }
   else { const earlier = dashPrefs().order || []; saveDashPrefs({ order: [...order, ...earlier.filter(id => !order.includes(id))] }); }
 };
