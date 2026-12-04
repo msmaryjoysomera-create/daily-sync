@@ -242,6 +242,12 @@
     border-radius:50%;width:15px;height:15px;font-size:9px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
   .photo-add-row{display:none}
   .photo-input{display:none}
+  .doc-list{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+  .doc-chip{display:flex;align-items:center;gap:4px;background:var(--card-2);border:1px solid var(--line);border-radius:8px;padding:2px 2px 2px 8px;font-size:13px}
+  .doc-chip a{flex:1;min-width:0;display:flex;align-items:center;gap:7px;color:var(--text);text-decoration:none;padding:4px 0}
+  .doc-chip a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .doc-chip a:hover span{text-decoration:underline}
+  .doc-chip svg{flex:none;color:var(--muted)}
 
   .meatball-wrap{position:relative}
   .meatball-btn.uploading{opacity:.4;pointer-events:none}
@@ -1342,6 +1348,11 @@ function repeatLabel(r, withEnd = false) {
 }
 let addRepeatDraft = null; // the add form's repeat rule, set in the Repeat window
 let repeatEditing = null;  // { target: task id or 'add', rule } while the Repeat window is open
+// Documents share the photos table and bucket; they live under <task>/docs/
+// and are named <time>-<file name>.
+const isDocPath = path => /\/docs\//.test(path || '');
+const docName = path => (path || '').split('/').pop().replace(/^\d+-/, '');
+const DOC_SVG = '<svg width="15" height="15" viewBox="0 0 18 18" fill="none"><path d="M5 2h5.5L14 5.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10.5 2v3.5H14M6.5 9h5M6.5 12h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 // Dashboard stacks (see placeDashCols): lists at least 260px wide, 14px apart.
 const DASH_MIN = 260, DASH_GAP = 14;
 let dashStackCount = 0;
@@ -1531,7 +1542,12 @@ function dueBadge(task) {
 }
 
 function photoRowHtml(taskId) {
-  const pics = photosFor(taskId);
+  const all = photosFor(taskId);
+  const pics = all.filter(p => !isDocPath(p.path));
+  const docs = all.filter(p => isDocPath(p.path));
+  const docList = docs.length ? `<div class="doc-list">${docs.map(p => `
+    <div class="doc-chip"><a href="${escapeAttr(p.url)}" target="_blank" rel="noopener" title="Open">${DOC_SVG}<span>${escapeHtml(docName(p.path))}</span></a>
+      <button type="button" class="icon-btn" data-action="delete-photo" data-photo-id="${p.id}" title="Remove document">${ICON_X}</button></div>`).join('')}</div>` : '';
   const thumbs = pics.length ? `<div class="photo-thumbs">${pics.map(p => `
     <div class="photo-thumb">
       <img src="${escapeAttr(p.url)}" data-action="view-photo">
@@ -1540,10 +1556,11 @@ function photoRowHtml(taskId) {
   `).join('')}</div>` : '';
   return `
     <div class="photo-row" data-task-id="${taskId}">
-      ${thumbs}
+      ${thumbs}${docList}
       <label class="photo-add-row">+ Add a photo
         <input type="file" accept="image/*" class="photo-input" data-action="upload-photo">
       </label>
+      <input type="file" class="doc-input" hidden>
     </div>
   `;
 }
@@ -2074,6 +2091,7 @@ function renderTodoDetail() {
       </div>
       ${pushRowHtml(task)}
       <button type="button" class="todo-opt" data-action="add-photo"><svg width="15" height="15" viewBox="0 0 18 18" fill="none"><rect x="2" y="3.5" width="14" height="11" rx="2" stroke="currentColor" stroke-width="1.5"/><circle cx="6.5" cy="7.5" r="1.3" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 13l4-3.5 3 2.5 2.5-2 3.5 3" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>Add a photo</button>
+      <button type="button" class="todo-opt" data-action="add-doc">${DOC_SVG}Attach a document</button>
       ${task.status !== 'done' ? `<button type="button" class="todo-opt" data-action="repeat-edit">${ICON_REFRESH}Repeat<span class="repeat-val">${escapeHtml(repeatLabel(repeatOf(task), true))}</span></button>` : ''}
       <label class="todo-opt">List
         <select class="todo-list-select">
@@ -3064,6 +3082,10 @@ document.body.addEventListener('click', e => {
     textarea.focus();
     return;
   }
+  if (e.target.closest('[data-action="add-doc"]')) {
+    e.target.closest('.task').querySelector('.doc-input').click();
+    return;
+  }
   const addPhotoBtn = e.target.closest('[data-action="add-photo"]');
   if (addPhotoBtn) {
     addPhotoBtn.closest('.task').querySelector('.photo-input').click();
@@ -3124,7 +3146,7 @@ document.body.addEventListener('click', e => {
   const delPhotoBtn = e.target.closest('[data-action="delete-photo"]');
   if (delPhotoBtn) {
     const photo = photos.find(p => p.id === delPhotoBtn.dataset.photoId);
-    if (photo && confirm('Remove this photo?')) deletePhoto(photo);
+    if (photo && confirm(isDocPath(photo.path) ? `Remove "${docName(photo.path)}"?` : 'Remove this photo?')) deletePhoto(photo);
     return;
   }
   const archiveToggle = e.target.closest('[data-action="toggle-archive"]');
@@ -3328,6 +3350,10 @@ document.body.addEventListener('change', e => {
   } else if (e.target.classList.contains('task-notes-edit')) {
     const id = e.target.closest('.task').dataset.id;
     updateTask(id, { notes: e.target.value.trim() || null });
+  } else if (e.target.classList.contains('doc-input')) {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) uploadDoc(e.target.closest('.photo-row').dataset.taskId, file);
   } else if (e.target.classList.contains('photo-input')) {
     const file = e.target.files[0];
     if (!file) return;
@@ -4221,6 +4247,20 @@ async function uploadPhoto(taskId, file) {
   const { data: urlData } = sb.storage.from('task-photos').getPublicUrl(path);
   const { error: insErr } = await sb.from('task_photos').insert({ task_id: taskId, url: urlData.publicUrl, path });
   if (insErr) alert(insErr.message);
+}
+
+async function uploadDoc(taskId, file) {
+  if (blockedOffline()) return;
+  if (file.size > 45 * 1024 * 1024) { alert('That file is too big (over 45 MB).'); return; }
+  const safe = file.name.replace(/[^\w.\-() ]+/g, '_').replace(/\s+/g, ' ').trim() || 'document';
+  const path = `${taskId}/docs/${Date.now()}-${safe}`;
+  showToast(`Uploading ${safe}…`, null);
+  const { error: upErr } = await sb.storage.from('task-photos').upload(path, file, { contentType: file.type || 'application/octet-stream' });
+  if (upErr) { alert(upErr.message); return; }
+  const { data: urlData } = sb.storage.from('task-photos').getPublicUrl(path);
+  const { error: insErr } = await sb.from('task_photos').insert({ task_id: taskId, url: urlData.publicUrl, path });
+  if (insErr) { alert(insErr.message); return; }
+  showToast(`Attached ${safe}`, null);
 }
 
 async function deletePhoto(photo) {
