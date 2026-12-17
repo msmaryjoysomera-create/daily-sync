@@ -1848,7 +1848,7 @@ function renderMaryDashboard(visible) {
   });
   const bar = document.createElement('div');
   bar.className = 'dash-toolbar';
-  bar.innerHTML = `<span>${cols.length} of ${allTagNames().length + 2} lists</span><button type="button" class="dash-pick-btn" data-action="dash-pick-open">Choose lists</button>`;
+  bar.innerHTML = `<span>${cols.length} of ${allTagNames().length + 3} lists</span><button type="button" class="dash-pick-btn" data-action="dash-pick-open">Choose lists</button>`;
   board.innerHTML = '';
   board.appendChild(bar);
   if (!wrap.children.length) board.insertAdjacentHTML('beforeend', `<div class="empty">${search ? 'No matching tasks' : 'No lists chosen. Click "Choose lists" to add some.'}</div>`);
