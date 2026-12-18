@@ -1848,30 +1848,44 @@ function renderMaryDashboard(visible) {
   });
   const bar = document.createElement('div');
   bar.className = 'dash-toolbar';
-  bar.innerHTML = `<span>${cols.length} of ${allTagNames().length + 3} lists</span><button type="button" class="dash-pick-btn" data-action="dash-pick-open">Choose lists</button>`;
+  bar.innerHTML = dashToolbarHtml(cols.length, allTagNames().length + 3);
   board.innerHTML = '';
   board.appendChild(bar);
   if (!wrap.children.length) board.insertAdjacentHTML('beforeend', `<div class="empty">${search ? 'No matching tasks' : 'No lists chosen. Click "Choose lists" to add some.'}</div>`);
   else { board.appendChild(wrap); placeDashCols(wrap, [...wrap.children]); }
 }
 
+// EHL's and Sarah's Dashboards show every list except the ones they hid
+// (prefs.hidden), so a new list shows up on its own. Mary picks hers (prefs.lists).
+function dashHidden() { const { hidden } = dashPrefs(); return Array.isArray(hidden) ? hidden : []; }
+function dashToolbarHtml(shown, total) {
+  return `<span>${shown} of ${total} lists</span><button type="button" class="dash-pick-btn" data-action="dash-pick-open">Choose lists</button>`;
+}
+// Every list the Dashboard could show, for the picker: [id, name, open-task count].
+function dashPickOptions() {
+  const open = tasks.filter(t => t.assignee === who && t.status !== 'done' && !isPushed(t));
+  if (who === 'evan') return allTagNames().map(n => [n, n, open.filter(t => t.tag === n).length]);
+  if (who === 'sarah') return [[DASH_TODO, 'To Do', open.filter(t => !t.tag).length], ...allTagNames().map(n => [n, n, open.filter(t => t.tag === n).length])];
+  return [...allTagNames().map(n => [n, n, open.filter(t => t.tag === n).length]),
+    [DASH_HANDOFFS, 'EHL Hand-offs', open.filter(isHandoff).length], [DASH_SARAH_HANDOFFS, 'Sarah Hand-offs', open.filter(isSarahHandoff).length],
+    [DASH_UNTAGGED, 'Untagged', open.filter(t => !t.tag && !isAnyHandoff(t)).length]];
+}
 function openDashPicker() {
-  const open = tasks.filter(t => t.assignee === 'mary' && t.status !== 'done' && !isPushed(t));
-  const shown = new Set(maryDashColumns(open).map(c => c.id));
-  const names = { [DASH_HANDOFFS]: 'EHL Hand-offs', [DASH_SARAH_HANDOFFS]: 'Sarah Hand-offs', [DASH_UNTAGGED]: 'Untagged' };
-  const ids = [...shown, ...[...allTagNames(), DASH_HANDOFFS, DASH_SARAH_HANDOFFS, DASH_UNTAGGED].filter(id => !shown.has(id))];
-  const options = ids.map(id => [id, names[id] || id]);
-  document.getElementById('dashPickList').innerHTML = options.map(([id, name]) => {
-    const count = id === DASH_HANDOFFS ? open.filter(isHandoff).length : id === DASH_SARAH_HANDOFFS ? open.filter(isSarahHandoff).length : id === DASH_UNTAGGED ? open.filter(t => !t.tag && !isAnyHandoff(t)).length : open.filter(t => t.tag === id).length;
-    return `<label class="dash-pick-item"><input type="checkbox" value="${escapeAttr(id)}"${shown.has(id) ? ' checked' : ''}><span>${escapeHtml(name)}</span><span class="dash-count">${count}</span></label>`;
-  }).join('');
+  const options = dashPickOptions();
+  const shown = who === 'mary'
+    ? new Set(maryDashColumns(tasks.filter(t => t.assignee === 'mary' && t.status !== 'done' && !isPushed(t))).map(c => c.id))
+    : new Set(options.map(o => o[0]).filter(id => !dashHidden().includes(id)));
+  const ordered = [...options.filter(o => shown.has(o[0])), ...options.filter(o => !shown.has(o[0]))];
+  document.getElementById('dashPickList').innerHTML = ordered.map(([id, name, count]) =>
+    `<label class="dash-pick-item"><input type="checkbox" value="${escapeAttr(id)}"${shown.has(id) ? ' checked' : ''}><span>${escapeHtml(name)}</span><span class="dash-count">${count}</span></label>`).join('');
   document.getElementById('dashPickModal').classList.add('open');
 }
 async function saveDashPicker() {
   if (blockedOffline()) return;
   const lists = [...document.querySelectorAll('#dashPickList input:checked')].map(i => i.value);
   document.getElementById('dashPickModal').classList.remove('open');
-  saveDashLists(lists);
+  if (who === 'mary') saveDashLists(lists);
+  else saveDashPrefs({ ...dashPrefs(), hidden: dashPickOptions().map(o => o[0]).filter(id => !lists.includes(id)) });
 }
 function saveDashLists(lists) { return saveDashPrefs({ ...dashPrefs(), lists: [...new Set(lists)], sarahKnown: true }); }
 async function saveDashPrefs(prefs) {
@@ -1896,8 +1910,9 @@ function renderSarahDashboard(visible) {
   reorderable = !search;
   const open = visible.filter(t => t.status !== 'done');
   const order = (a, b) => byPosition(false)(a, b) || a.created_at.localeCompare(b.created_at);
-  const lists = dashOrdered([{ id: DASH_TODO, name: 'To Do', key: null, view: 'list', viewKey: 'todo' },
-    ...allTagNames().map(n => ({ id: n, name: n, key: n, view: 'tag', viewKey: n }))]);
+  const all = [{ id: DASH_TODO, name: 'To Do', key: null, view: 'list', viewKey: 'todo' },
+    ...allTagNames().map(n => ({ id: n, name: n, key: n, view: 'tag', viewKey: n }))];
+  const lists = dashOrdered(all.filter(l => !dashHidden().includes(l.id)));
   const wrap = document.createElement('div');
   wrap.className = 'dash-board';
   lists.forEach(l => {
@@ -1915,8 +1930,12 @@ function renderSarahDashboard(visible) {
     col.appendChild(rows);
     wrap.appendChild(col);
   });
+  const bar = document.createElement('div');
+  bar.className = 'dash-toolbar';
+  bar.innerHTML = dashToolbarHtml(lists.length, all.length);
   board.innerHTML = '';
-  if (!wrap.children.length) board.innerHTML = `<div class="empty">${search ? 'No matching tasks' : 'No open tasks'}</div>`;
+  board.appendChild(bar);
+  if (!wrap.children.length) board.insertAdjacentHTML('beforeend', `<div class="empty">${search ? 'No matching tasks' : lists.length ? 'No open tasks' : 'No lists chosen. Click "Choose lists" to add some.'}</div>`);
   else { board.appendChild(wrap); placeDashCols(wrap, [...wrap.children]); }
 }
 
@@ -1930,7 +1949,7 @@ function renderDashboard() {
   // Every task belongs to a list (the add bar always picks one), so no "No list"
   // column -- unless EHL has no lists yet.
   const names = allTagNames();
-  const lists = names.length ? dashOrdered(names.map(name => ({ id: name, name, key: name }))) : [{ name: 'Tasks', key: null }];
+  const lists = names.length ? dashOrdered(names.filter(n => !dashHidden().includes(n)).map(name => ({ id: name, name, key: name }))) : [{ name: 'Tasks', key: null }];
   const board = document.createElement('div');
   board.className = 'dash-board';
   lists.forEach(({ name, key }) => {
@@ -1949,7 +1968,8 @@ function renderDashboard() {
     board.appendChild(col);
   });
   todoList.innerHTML = '';
-  if (!board.children.length) todoList.innerHTML = `<div class="todo-empty">${search ? 'No matching tasks' : 'No open tasks'}</div>`;
+  if (names.length) todoList.insertAdjacentHTML('beforeend', `<div class="dash-toolbar">${dashToolbarHtml(lists.length, names.length)}</div>`);
+  if (!board.children.length) todoList.insertAdjacentHTML('beforeend', `<div class="todo-empty">${search ? 'No matching tasks' : lists.length ? 'No open tasks' : 'No lists chosen. Click "Choose lists" to add some.'}</div>`);
   else { todoList.appendChild(board); placeDashCols(board, [...board.children]); }
   renderTodoDetail();
 }
